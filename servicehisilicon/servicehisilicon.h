@@ -144,6 +144,7 @@ public:
 	RESULT getEvent(ePtr<eServiceEvent> &evt, int nownext);
 	int getInfo(int w);
 	std::string getInfoString(int w);
+	int setInfo(int w, int v) override;
 	ePtr<iServiceInfoContainer> getInfoObject(int w);
 
 		// iAudioTrackSelection
@@ -243,6 +244,9 @@ private:
 	std::vector<audioStream> m_audioStreams;
 	std::vector<subtitleStream> m_subtitleStreams;
 	iSubtitleUser *m_subtitle_widget;
+	bool m_exportSubtitleCues = false;
+	std::string m_subtitleCue;
+	int m_subtitleCueDuration = 0;
 	friend class eServiceFactoryHisilicon;
 	eServiceReference m_ref;
 	std::string m_prov;

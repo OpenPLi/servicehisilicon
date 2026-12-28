@@ -17,6 +17,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <sys/socket.h>
 #include <linux/netlink.h>
@@ -25,6 +27,10 @@
 #include <linux/dvb/video.h>
 
 #include "servicehisilicon.h"
+
+static constexpr int subtitleTextInfo = iServiceInformation::sUser + 13;
+static constexpr int subtitleDurationInfo = iServiceInformation::sUser + 14;
+static constexpr int subtitleCueEvent = iPlayableService::evUser + 13;
 
 #ifdef BINARY_COMPATIBLE_DEBUGLOG
 #ifdef DEBUG
@@ -459,7 +465,7 @@ void eServiceHisilicon::netlink_event(int)
 			switch (msgtype)
 			{
 			case 2: /* subtitle data */
-				if (m_currentSubtitleStream >= 0 && m_subtitle_widget && !m_paused)
+				if (m_currentSubtitleStream >= 0 && !m_paused && (m_subtitle_widget || m_exportSubtitleCues))
 				{
 					struct subtitleheader
 					{
@@ -467,17 +473,36 @@ void eServiceHisilicon::netlink_event(int)
 						uint32_t duration;
 						uint32_t datasize;
 					} header;
-					memcpy(&header, (unsigned char*)NLMSG_DATA(nlh) + sizeof(uint32_t), sizeof(header));
+					constexpr int prefixSize = sizeof(uint32_t) + sizeof(header);
+					const int available = std::min(readlen, MAX_PAYLOAD) - prefixSize;
+					if (available <= 0)
+						break;
+					memcpy(&header, (const char*)NLMSG_DATA(nlh) + sizeof(uint32_t), sizeof(header));
+					const char *text = (const char*)NLMSG_DATA(nlh) + prefixSize;
+					const size_t length = strnlen(text, std::min<size_t>(available, header.datasize));
+					if (m_exportSubtitleCues)
+					{
+						m_subtitleCue.assign(text, std::min<size_t>(length, 1024));
+						m_subtitleCueDuration = std::min<uint32_t>(header.duration, 60000);
+						m_event((iPlayableService*)this, subtitleCueEvent);
+						break;
+					}
 					ePangoSubtitlePage pango_page;
 					gRGB rgbcol(0xD0,0xD0,0xD0);
-					pango_page.m_elements.push_back(ePangoSubtitlePageElement(rgbcol, (const char*)NLMSG_DATA(nlh) + sizeof(uint32_t) + sizeof(header)));
+					pango_page.m_elements.push_back(ePangoSubtitlePageElement(rgbcol, std::string(text, length)));
 					pango_page.m_show_pts = header.pts; /* ignored by widget (TODO?) */
 					pango_page.m_timeout = 8000;
 					m_subtitle_widget->setPage(pango_page);
 				}
 				break;
 			case 3: /* clear subtitles */
-				if (m_currentSubtitleStream >= 0 && m_subtitle_widget)
+				if (m_currentSubtitleStream >= 0 && m_exportSubtitleCues)
+				{
+					m_subtitleCue.clear();
+					m_subtitleCueDuration = 0;
+					m_event((iPlayableService*)this, subtitleCueEvent);
+				}
+				else if (m_currentSubtitleStream >= 0 && m_subtitle_widget)
 				{
 					ePangoSubtitlePage pango_page;
 					pango_page.m_show_pts = 0;
@@ -1188,7 +1213,10 @@ int eServiceHisilicon::getInfo(int w)
 	case sTagKeywords:
 	case sTagChannelMode:
 	case sUser+12:
+	case subtitleTextInfo:
 		return resIsString;
+	case subtitleDurationInfo:
+		return m_subtitleCueDuration;
 	case sTagTrackGain:
 	case sTagTrackPeak:
 	case sTagAlbumGain:
@@ -1781,6 +1809,8 @@ std::string eServiceHisilicon::getInfoString(int w)
 		break;
 	case sUser+12:
 		return m_errorInfo.error_message;
+	case subtitleTextInfo:
+		return m_subtitleCue;
 	default:
 		return "";
 	}
@@ -1940,6 +1970,17 @@ RESULT eServiceHisilicon::getTrackInfo(struct iAudioTrackInfo &info, unsigned in
 
 eAutoInitPtr<eServiceFactoryHisilicon> init_eServiceFactoryHisilicon(eAutoInitNumbers::service+2, "eServiceFactoryHisilicon");
 
+int eServiceHisilicon::setInfo(int w, int v)
+{
+	if (w != subtitleTextInfo)
+		return iServiceInformation::setInfo(w, v);
+
+	m_exportSubtitleCues = v != 0;
+	m_subtitleCue.clear();
+	m_subtitleCueDuration = 0;
+	return 0;
+}
+
 RESULT eServiceHisilicon::enableSubtitles(iSubtitleUser *user, struct SubtitleTrack &track)
 {
 	if (m_currentSubtitleStream != track.pid)
@@ -1970,6 +2011,8 @@ RESULT eServiceHisilicon::enableSubtitles(iSubtitleUser *user, struct SubtitleTr
 RESULT eServiceHisilicon::disableSubtitles()
 {
 	eDebug("[eServiceHisilicon] disableSubtitles");
+	m_subtitleCue.clear();
+	m_subtitleCueDuration = 0;
 	m_currentSubtitleStream = -1;
 	m_cachedSubtitleStream = m_currentSubtitleStream;
 	/* TODO: can we actually disable the subtitle output? */
@@ -1982,6 +2025,8 @@ RESULT eServiceHisilicon::disableSubtitles()
 
 RESULT eServiceHisilicon::getCachedSubtitle(struct SubtitleTrack &track)
 {
+	if (m_exportSubtitleCues)
+		return -1;
 
 	bool autoturnon = eConfigManager::getConfigBoolValue("config.subtitles.pango_autoturnon", true);
 	int m_subtitleStreams_size = (int)m_subtitleStreams.size();
