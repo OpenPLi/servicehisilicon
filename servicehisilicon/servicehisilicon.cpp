@@ -1944,16 +1944,17 @@ RESULT eServiceHisilicon::enableSubtitles(iSubtitleUser *user, struct SubtitleTr
 {
 	if (m_currentSubtitleStream != track.pid)
 	{
+		if (m_video_fd < 0)
+			return -ENODEV;
+
+		struct video_command cmd = {0};
+		cmd.cmd = 106; /* set subtitle streamid */
+		cmd.raw.data[0] = track.pid;
+		if (::ioctl(m_video_fd, VIDEO_COMMAND, &cmd) < 0)
+			return -errno;
+
 		m_prev_decoder_time = -1;
 		m_decoder_time_valid_state = 0;
-
-		if (m_video_fd >= 0)
-		{
-			struct video_command cmd = {0};
-			cmd.cmd = 106; /* set subtitle streamid */
-			cmd.raw.data[0] = track.pid;
-			::ioctl(m_video_fd, VIDEO_COMMAND, &cmd);
-		}
 
 		m_subtitle_widget = user;
 
